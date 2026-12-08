@@ -12,8 +12,12 @@ import {
   Typography,
   Box,
   Button,
-  CircularProgress
+  CircularProgress,
+  Checkbox,
+  IconButton,
+  Tooltip
 } from "@mui/material";
+import CloseIcon from '@mui/icons-material/Close';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
 import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
@@ -34,7 +38,12 @@ interface MensualidadDetalle {
   concepto: string;
   meses_sin_intereses: number;
   compra_id: string;
+  faltan: number;
+  saldo_pendiente: number | string;
 }
+
+const toNumber = (valor: number | string | undefined | null) =>
+  typeof valor === 'string' ? parseFloat(valor) || 0 : valor ?? 0;
 
 const DetalleMensualidades = () => {
   const [searchParams] = useSearchParams();
@@ -48,6 +57,7 @@ const DetalleMensualidades = () => {
   const [error, setError] = useState("");
   const [orderBy, setOrderBy] = useState<keyof MensualidadDetalle>('comercio');
   const [orderDirection, setOrderDirection] = useState<'asc' | 'desc'>('asc');
+  const [seleccionados, setSeleccionados] = useState<Set<string>>(new Set());
 
   const cargarDetalle = async () => {
     if (!mes || !tarjeta) {
@@ -69,6 +79,7 @@ const DetalleMensualidades = () => {
       
       const data = await response.json();
       setMensualidades(data);
+      setSeleccionados(new Set());
     } catch (err) {
       setError("Error al cargar mensualidades");
       console.error(err);
@@ -95,9 +106,9 @@ const DetalleMensualidades = () => {
     if (aValue === undefined) return orderDirection === 'asc' ? 1 : -1;
     if (bValue === undefined) return orderDirection === 'asc' ? -1 : 1;
 
-    if (orderBy === 'monto') {
-      aValue = typeof aValue === 'string' ? parseFloat(aValue as string) : aValue as number;
-      bValue = typeof bValue === 'string' ? parseFloat(bValue as string) : bValue as number;
+    if (orderBy === 'monto' || orderBy === 'saldo_pendiente' || orderBy === 'faltan') {
+      aValue = toNumber(aValue as number | string);
+      bValue = toNumber(bValue as number | string);
     }
 
     if (aValue < bValue) {
@@ -143,20 +154,67 @@ const DetalleMensualidades = () => {
 
   const movimientos = mensualidades.length;
   const totalMonto = calcularTotal();
+  const totalSaldo = mensualidades.reduce((sum, m) => sum + toNumber(m.saldo_pendiente), 0);
+
+  const filasSeleccionadas = mensualidades.filter(m => seleccionados.has(m.id));
+  const sumaSeleccionMonto = filasSeleccionadas.reduce((sum, m) => sum + toNumber(m.monto), 0);
+  const sumaSeleccionSaldo = filasSeleccionadas.reduce((sum, m) => sum + toNumber(m.saldo_pendiente), 0);
+  const todosSeleccionados = mensualidades.length > 0 && filasSeleccionadas.length === mensualidades.length;
+  const algunosSeleccionados = filasSeleccionadas.length > 0;
+
+  const toggleFila = (id: string) => {
+    setSeleccionados(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleTodos = () => {
+    setSeleccionados(todosSeleccionados ? new Set() : new Set(mensualidades.map(m => m.id)));
+  };
+
+  const encabezadoOrdenable = (
+    columna: keyof MensualidadDetalle,
+    titulo: string,
+    align: 'left' | 'center' | 'right' = 'left'
+  ) => (
+    <TableCell
+      align={align}
+      sx={{ color: 'white', cursor: 'pointer', userSelect: 'none', py: 0.75 }}
+      onClick={() => handleSort(columna)}
+    >
+      <Box sx={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: align === 'right' ? 'flex-end' : align === 'center' ? 'center' : 'flex-start',
+        gap: 0.5
+      }}>
+        <strong>{titulo}</strong>
+        {orderBy === columna && (
+          orderDirection === 'asc' ? <ArrowUpwardIcon fontSize="small" /> : <ArrowDownwardIcon fontSize="small" />
+        )}
+      </Box>
+    </TableCell>
+  );
 
   const exportToExcel = () => {
     const data = mensualidadesOrdenadas.map((m) => ({
       Comercio: m.comercio,
       Concepto: m.concepto,
       'Mensualidad #': `${m.numero_mensualidad} de ${m.meses_sin_intereses}`,
-      Monto: typeof m.monto === 'string' ? parseFloat(m.monto) : m.monto
+      Faltan: m.faltan,
+      Monto: toNumber(m.monto),
+      'Saldo pendiente': toNumber(m.saldo_pendiente)
     }));
 
     data.push({
       Comercio: '',
       Concepto: 'Total',
       'Mensualidad #': '',
-      Monto: totalMonto
+      Faltan: '',
+      Monto: totalMonto,
+      'Saldo pendiente': totalSaldo
     } as any);
 
     const ws = XLSX.utils.json_to_sheet(data);
@@ -166,7 +224,9 @@ const DetalleMensualidades = () => {
       { wch: 24 }, // Comercio
       { wch: 30 }, // Concepto
       { wch: 14 }, // Mensualidad #
-      { wch: 12 }  // Monto
+      { wch: 8 },  // Faltan
+      { wch: 12 }, // Monto
+      { wch: 16 }  // Saldo pendiente
     ];
 
     const fecha = mes ? formatFecha(mes) : 'sin-fecha';
@@ -186,23 +246,27 @@ const DetalleMensualidades = () => {
       m.comercio,
       m.concepto || '-',
       `${m.numero_mensualidad} de ${m.meses_sin_intereses}`,
-      formatMonto(m.monto)
+      String(m.faltan),
+      formatMonto(m.monto),
+      formatMonto(m.saldo_pendiente)
     ]);
 
-    body.push(['', 'Total', '', formatMonto(totalMonto)]);
+    body.push(['', 'Total', '', '', formatMonto(totalMonto), formatMonto(totalSaldo)]);
 
     autoTable(doc, {
       startY: 30,
-      head: [['Comercio', 'Concepto', 'Mensualidad #', 'Monto']],
+      head: [['Comercio', 'Concepto', 'Mensualidad #', 'Faltan', 'Monto', 'Saldo pendiente']],
       body,
       theme: 'grid',
       headStyles: { fillColor: [0, 51, 102], textColor: 255, fontStyle: 'bold' },
       styles: { fontSize: 9, cellPadding: 3 },
       columnStyles: {
-        0: { cellWidth: 45 },
-        1: { cellWidth: 70 },
-        2: { cellWidth: 28, halign: 'center' },
-        3: { cellWidth: 25, halign: 'right' }
+        0: { cellWidth: 38 },
+        1: { cellWidth: 52 },
+        2: { cellWidth: 26, halign: 'center' },
+        3: { cellWidth: 16, halign: 'center' },
+        4: { cellWidth: 25, halign: 'right' },
+        5: { cellWidth: 25, halign: 'right' }
       }
     });
 
@@ -212,7 +276,7 @@ const DetalleMensualidades = () => {
   };
 
   return (
-    <Container maxWidth="lg">
+    <Container maxWidth="lg" sx={{ pb: algunosSeleccionados ? 12 : 2 }}>
       <Box sx={{ mb: 3, display: 'flex', alignItems: 'center', gap: 2 }}>
         <Button
           variant="outlined"
@@ -249,6 +313,10 @@ const DetalleMensualidades = () => {
                 <Typography variant="subtitle2" color="text.secondary">Suma de montos</Typography>
                 <Typography variant="h6">{formatMonto(totalMonto)}</Typography>
               </Box>
+              <Box>
+                <Typography variant="subtitle2" color="text.secondary">Saldo pendiente</Typography>
+                <Typography variant="h6">{formatMonto(totalSaldo)}</Typography>
+              </Box>
             </Box>
             <Box sx={{ display: 'flex', gap: 1 }}>
               <Button
@@ -273,58 +341,28 @@ const DetalleMensualidades = () => {
             <Table size="small">
               <TableHead>
                 <TableRow sx={{ bgcolor: '#003366' }}>
-                  <TableCell 
-                    sx={{ color: 'white', cursor: 'pointer', userSelect: 'none', py: 0.75 }}
-                    onClick={() => handleSort('comercio')}
-                  >
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                      <strong>Comercio</strong>
-                      {orderBy === 'comercio' && (
-                        orderDirection === 'asc' ? <ArrowUpwardIcon fontSize="small" /> : <ArrowDownwardIcon fontSize="small" />
-                      )}
-                    </Box>
+                  <TableCell padding="checkbox">
+                    <Checkbox
+                      size="small"
+                      checked={todosSeleccionados}
+                      indeterminate={algunosSeleccionados && !todosSeleccionados}
+                      onChange={toggleTodos}
+                      disabled={mensualidades.length === 0}
+                      sx={{ color: 'white', '&.Mui-checked, &.MuiCheckbox-indeterminate': { color: 'white' } }}
+                    />
                   </TableCell>
-                  <TableCell 
-                    sx={{ color: 'white', cursor: 'pointer', userSelect: 'none', py: 0.75 }}
-                    onClick={() => handleSort('concepto')}
-                  >
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                      <strong>Concepto</strong>
-                      {orderBy === 'concepto' && (
-                        orderDirection === 'asc' ? <ArrowUpwardIcon fontSize="small" /> : <ArrowDownwardIcon fontSize="small" />
-                      )}
-                    </Box>
-                  </TableCell>
-                  <TableCell 
-                    align="center" 
-                    sx={{ color: 'white', cursor: 'pointer', userSelect: 'none', py: 0.75 }}
-                    onClick={() => handleSort('numero_mensualidad')}
-                  >
-                    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.5 }}>
-                      <strong>Mensualidad #</strong>
-                      {orderBy === 'numero_mensualidad' && (
-                        orderDirection === 'asc' ? <ArrowUpwardIcon fontSize="small" /> : <ArrowDownwardIcon fontSize="small" />
-                      )}
-                    </Box>
-                  </TableCell>
-                  <TableCell 
-                    align="right" 
-                    sx={{ color: 'white', cursor: 'pointer', userSelect: 'none', py: 0.75 }}
-                    onClick={() => handleSort('monto')}
-                  >
-                    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 0.5 }}>
-                      <strong>Monto</strong>
-                      {orderBy === 'monto' && (
-                        orderDirection === 'asc' ? <ArrowUpwardIcon fontSize="small" /> : <ArrowDownwardIcon fontSize="small" />
-                      )}
-                    </Box>
-                  </TableCell>
+                  {encabezadoOrdenable('comercio', 'Comercio')}
+                  {encabezadoOrdenable('concepto', 'Concepto')}
+                  {encabezadoOrdenable('numero_mensualidad', 'Mensualidad #', 'center')}
+                  {encabezadoOrdenable('faltan', 'Faltan', 'center')}
+                  {encabezadoOrdenable('monto', 'Monto', 'right')}
+                  {encabezadoOrdenable('saldo_pendiente', 'Saldo pendiente', 'right')}
                 </TableRow>
               </TableHead>
               <TableBody>
                 {mensualidadesOrdenadas.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={4} align="center" sx={{ py: 4 }}>
+                    <TableCell colSpan={7} align="center" sx={{ py: 4 }}>
                       No hay mensualidades pendientes para este mes
                     </TableCell>
                   </TableRow>
@@ -333,20 +371,36 @@ const DetalleMensualidades = () => {
                     {mensualidadesOrdenadas.map((m) => (
                       <TableRow 
                         key={m.id}
-                        sx={{ '&:nth-of-type(odd)': { backgroundColor: 'action.hover' } }}
+                        hover
+                        selected={seleccionados.has(m.id)}
+                        onClick={() => toggleFila(m.id)}
+                        sx={{ cursor: 'pointer', '&:nth-of-type(odd)': { backgroundColor: 'action.hover' } }}
                       >
+                        <TableCell padding="checkbox">
+                          <Checkbox
+                            size="small"
+                            checked={seleccionados.has(m.id)}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => toggleFila(m.id)}
+                          />
+                        </TableCell>
                         <TableCell>{m.comercio}</TableCell>
                         <TableCell>{m.concepto || '-'}</TableCell>
                         <TableCell align="center">{m.numero_mensualidad} de {m.meses_sin_intereses}</TableCell>
+                        <TableCell align="center">{m.faltan}</TableCell>
                         <TableCell align="right">{formatMonto(m.monto)}</TableCell>
+                        <TableCell align="right">{formatMonto(m.saldo_pendiente)}</TableCell>
                       </TableRow>
                     ))}
                     <TableRow sx={{ bgcolor: '#E3F2FD' }}>
-                      <TableCell colSpan={3} align="right">
+                      <TableCell colSpan={5} align="right">
                         <strong>Total:</strong>
                       </TableCell>
                       <TableCell align="right">
-                        <strong>{formatMonto(calcularTotal())}</strong>
+                        <strong>{formatMonto(totalMonto)}</strong>
+                      </TableCell>
+                      <TableCell align="right">
+                        <strong>{formatMonto(totalSaldo)}</strong>
                       </TableCell>
                     </TableRow>
                   </>
@@ -355,6 +409,46 @@ const DetalleMensualidades = () => {
             </Table>
           </TableContainer>
         </>
+      )}
+
+      {algunosSeleccionados && (
+        <Paper
+          elevation={8}
+          sx={{
+            position: 'fixed',
+            bottom: 24,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 1300,
+            px: 3,
+            py: 1.5,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            borderRadius: 2,
+            bgcolor: '#003366',
+            color: 'white',
+            whiteSpace: 'nowrap'
+          }}
+        >
+          <Box>
+            <Typography variant="caption" sx={{ opacity: 0.8 }}>Seleccionados</Typography>
+            <Typography variant="h6" sx={{ lineHeight: 1.2 }}>{filasSeleccionadas.length}</Typography>
+          </Box>
+          <Box>
+            <Typography variant="caption" sx={{ opacity: 0.8 }}>Pago del mes</Typography>
+            <Typography variant="h6" sx={{ lineHeight: 1.2 }}>{formatMonto(sumaSeleccionMonto)}</Typography>
+          </Box>
+          <Box>
+            <Typography variant="caption" sx={{ opacity: 0.8 }}>Saldo pendiente</Typography>
+            <Typography variant="h6" sx={{ lineHeight: 1.2 }}>{formatMonto(sumaSeleccionSaldo)}</Typography>
+          </Box>
+          <Tooltip title="Quitar selección">
+            <IconButton size="small" onClick={() => setSeleccionados(new Set())} sx={{ color: 'white' }}>
+              <CloseIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+        </Paper>
       )}
     </Container>
   );

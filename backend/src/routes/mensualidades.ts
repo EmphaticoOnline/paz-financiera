@@ -23,10 +23,20 @@ router.get("/detalle", async (req, res) => {
         c.comercio,
         c.concepto,
         c.meses as meses_sin_intereses,
-        c.id as compra_id
+        c.id as compra_id,
+        -- Mismo criterio que Flujo Mensual: no pagadas y con fecha de pago de hoy en adelante
+        COALESCE(p.faltan, 0)::int AS faltan,
+        COALESCE(p.saldo_pendiente, 0) AS saldo_pendiente
       FROM mensualidades m
       JOIN comprasmsi c ON c.id = m.compra_id
       JOIN tarjetas t ON t.id = m.tarjeta_id
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*) AS faltan, SUM(mp.monto) AS saldo_pendiente
+        FROM mensualidades mp
+        WHERE mp.compra_id = m.compra_id
+          AND mp.pagada = false
+          AND mp.mes >= CURRENT_DATE
+      ) p ON true
       WHERE COALESCE(m.pagada, false) = false
         -- Igualar por mes en UTC para evitar desplazamientos al pasar por zona horaria
         AND DATE_TRUNC('month', (m.mes AT TIME ZONE 'UTC')) =
